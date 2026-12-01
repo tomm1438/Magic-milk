@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magic Milk — Seamless Loop</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background-color: #F4F6F9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById("scene");
+      const ctx = canvas.getContext("2d");
+
+      // Total loop duration: 11.0 seconds (11000 ms)
+      const LOOP_MS = 11000;
+      let startTime = null;
+
+      // Offscreen fluid trail layer for rich, continuous marbling ribbons
+      const trailCanvas = document.createElement("canvas");
+      const tCtx = trailCanvas.getContext("2d");
+
+      let width = 0;
+      let height = 0;
+      let dpr = 1;
+      let cx = 0;
+      let cy = 0;
+      let dishRadius = 0;
+
+      // 4 vibrant food coloring pools matching the requested palette
+      const POOLS = [
+        { angle: -Math.PI * 0.72, distFactor: 0.21, color: "#E11D48", rgb: "225, 29, 72",  vortexDir: 1  }, // Magenta
+        { angle: -Math.PI * 0.28, distFactor: 0.21, color: "#0284C7", rgb: "2, 132, 199",  vortexDir: -1 }, // Cyan
+        { angle:  Math.PI * 0.28, distFactor: 0.21, color: "#F59E0B", rgb: "245, 158, 11", vortexDir: 1  }, // Amber Gold
+        { angle:  Math.PI * 0.72, distFactor: 0.21, color: "#10B981", rgb: "16, 185, 129", vortexDir: -1 }  // Emerald
+      ];
+
+      // Particle system for smooth advection & vortex curling
+      const PARTICLES_PER_POOL = 95;
+      let particles = [];
+
+      function initParticles() {
+        particles = [];
+        POOLS.forEach((pool, pIdx) => {
+          for (let i = 0; i < PARTICLES_PER_POOL; i++) {
+            // Fibonacci disk distribution inside each droplet
+            const frac = Math.sqrt((i + 0.5) / PARTICLES_PER_POOL);
+            const theta = i * 2.3999632 + pIdx * 1.1;
+            const ringBand = frac; // 0 = droplet core, 1 = droplet outer rim
+
+            particles.push({
+              poolIdx: pIdx,
+              color: pool.color,
+              rgb: pool.rgb,
+              vortexDir: pool.vortexDir,
+              baseAngle: pool.angle,
+              distFactor: pool.distFactor,
+              localFrac: frac,
+              localTheta: theta,
+              // Advection characteristics for realistic marbling tendrils
+              radialReach: 0.56 + (1 - ringBand) * 0.34 + (i % 7) * 0.015,
+              swirlTurns: (1.35 + ringBand * 1.15) * pool.vortexDir,
+              eddyFreq: 2.2 + (i % 5) * 0.45,
+              eddyAmp: 0.045 + ringBand * 0.055,
+              baseSizeFactor: 0.013 + (1 - ringBand) * 0.008,
+              phase: (i * 0.37 + pIdx * 1.7)
+            });
+          }
+        });
+      }
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 3);
+        width = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 300);
+        height = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 300);
+
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        trailCanvas.width = Math.round(width * dpr);
+        trailCanvas.height = Math.round(height * dpr);
+        tCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        cx = width * 0.5;
+        cy = height * 0.5;
+        dishRadius = Math.max(20, Math.min(width, height) * 0.36);
+      }
+
+      window.addEventListener("resize", resize);
+      resize();
+      initParticles();
+
+      // Easing utilities
+      function clamp01(v) {
+        return v < 0 ? 0 : v > 1 ? 1 : v;
+      }
+
+      function smoothstep(edge0, edge1, x) {
+        const t = clamp01((x - edge0) / (edge1 - edge0));
+        return t * t * (3 - 2 * t);
+      }
+
+      function easeOutQuart(t) {
+        const x = clamp01(t);
+        return 1 - Math.pow(1 - x, 4);
+      }
+
+      function easeInOutCubic(t) {
+        const x = clamp01(t);
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+      }
+
+      // Crisp pill annotation with subtle pointer line & anchor dot
+      function drawCallout(text, anchorX, anchorY, labelX, labelY, alpha) {
+        if (alpha <= 0.01) return;
+
+        ctx.save();
+        ctx.globalAlpha = clamp01(alpha);
+
+        // Pointer leader line
+        ctx.beginPath();
+        ctx.moveTo(anchorX, anchorY);
+        ctx.lineTo(labelX, labelY);
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.38)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Anchor dot on milk surface
+        ctx.beginPath();
+        ctx.arc(anchorX, anchorY, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#0F172A";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(anchorX, anchorY, 2, 0, Math.PI * 2);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fill();
+
+        // Measure pill dimensions
+        const fontSize = Math.max(13, Math.round(dishRadius * 0.062));
+        ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        const metrics = ctx.measureText(text);
+        const padX = fontSize * 1.05;
+        const padY = fontSize * 0.62;
+        const pillW = metrics.width + padX * 2;
+        const pillH = fontSize + padY * 2;
+        const pillR = pillH * 0.5;
+
+        // Position pill centered horizontally on labelX, shifted slightly away from anchor
+        const dirY = labelY < anchorY ? -1 : 1;
+        const boxX = labelX - pillW * 0.5;
+        const boxY = dirY < 0 ? labelY - pillH : labelY;
+
+        // Pill soft shadow
+        ctx.shadowColor = "rgba(15, 23, 42, 0.12)";
+        ctx.shadowBlur = 16;
+        ctx.shadowOffsetY = 4;
+
+        // Rounded pill background
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, pillW, pillH, pillR);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fill();
+
+        // Reset shadow for crisp border & typography
+        ctx.shadowColor = "transparent";
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.09)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // High-contrast slate text
+        ctx.fillStyle = "#0F172A";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, labelX, boxY + pillH * 0.5 + 0.5);
+
+        ctx.restore();
+      }
+
+      // Compute particle position at time tSec [0..11]
+      function getParticleState(p, tSec) {
+        const poolDist = dishRadius * p.distFactor;
+        const dropletRadius = dishRadius * 0.088;
+
+        const originX = cx + Math.cos(p.baseAngle) * poolDist;
+        const originY = cy + Math.sin(p.baseAngle) * poolDist;
+
+        const initX = originX + Math.cos(p.localTheta) * p.localFrac * dropletRadius;
+        const initY = originY + Math.sin(p.localTheta) * p.localFrac * dropletRadius;
+
+        // Phase 1 & 2 (0.0s -> 4.2s): Stationary surface tension with subtle organic breathing
+        if (tSec <= 4.2) {
+          const breathe = 1 + Math.sin(tSec * 2.4 + p.phase * 0.2) * 0.028;
+          // Tiny pre-impact compression right when soap hits at 3.0s -> 4.2s
+          const impactNudge = smoothstep(3.0, 4.2, tSec) * dishRadius * 0.025;
+          const x = originX + Math.cos(p.localTheta) * p.localFrac * dropletRadius * breathe + Math.cos(p.baseAngle) * impactNudge;
+          const y = originY + Math.sin(p.localTheta) * p.localFrac * dropletRadius * breathe + Math.sin(p.baseAngle) * impactNudge;
+          return {
+            x,
+            y,
+            size: dishRadius * p.baseSizeFactor * 1.12,
+            stretch: 1,
+            heading: p.baseAngle
+          };
+        }
+
+        // Phase 3 & 4 (4.2s -> 11.0s): Burst outward + fluid vortex marbling
+        const flowT = clamp01((tSec - 4.2) / 5.6); // Main burst completes around 9.8s, drifts gently afterward
+        const driftT = clamp01((tSec - 9.8) / 1.2);
+
+        const radialProgress = easeOutQuart(flowT) + driftT * 0.025;
+        const curlProgress = easeInOutCubic(flowT) + driftT * 0.04;
+
+        // Target radial distance from center (kept safely inside ceramic rim)
+        const maxR = dishRadius * p.radialReach;
+        const curR = poolDist + (maxR - poolDist) * radialProgress;
+
+        // Angular swirl + secondary curling vortex eddy
+        const globalTwist = curlProgress * p.swirlTurns * 0.85;
+        const eddyAngle = p.localTheta + curlProgress * p.eddyFreq * Math.PI * p.vortexDir;
+        const eddyRadius = dishRadius * p.eddyAmp * Math.sin(Math.min(1, flowT * 1.15) * Math.PI * 0.65);
+
+        const angle = p.baseAngle + globalTwist;
+        const x = cx + Math.cos(angle) * curR + Math.cos(eddyAngle) * eddyRadius;
+        const y = cy + Math.sin(angle) * curR + Math.sin(eddyAngle) * eddyRadius;
+
+        // Stretch droplets into flowing ribbons during peak velocity (4.3s - 7.5s)
+        const velocityBell = Math.sin(clamp01((tSec - 4.2) / 4.8) * Math.PI);
+        const stretch = 1 + velocityBell * 1.65;
+        const heading = angle + p.vortexDir * 0.85;
+
+        return {
+          x,
+          y,
+          size: dishRadius * p.baseSizeFactor * (1 - radialProgress * 0.16),
+          stretch,
+          heading
+        };
+      }
+
+      // Render one complete frame at loop timestamp tSec [0..11]
+      function renderScene(tSec) {
+        if (dishRadius <= 1) resize();
+
+        // 1. Studio background (#F4F6F9)
+        ctx.fillStyle = "#F4F6F9";
+        ctx.fillRect(0, 0, width, height);
+
+        // 2. Soft ambient drop shadow beneath ceramic bowl
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy + dishRadius * 0.045, dishRadius * 1.07, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.075)";
+        ctx.shadowColor = "rgba(15, 23, 42, 0.14)";
+        ctx.shadowBlur = dishRadius * 0.14;
+        ctx.shadowOffsetY = dishRadius * 0.04;
+        ctx.fill();
+        ctx.restore();
+
+        // 3. Ceramic bowl outer rim with subtle top-left studio lighting
+        const rimGrad = ctx.createLinearGradient(
+          cx - dishRadius * 1.06,
+          cy - dishRadius * 1.06,
+          cx + dishRadius * 1.06,
+          cy + dishRadius * 1.06
+        );
+        rimGrad.addColorStop(0, "#FFFFFF");
+        rimGrad.addColorStop(0.55, "#F1F5F9");
+        rimGrad.addColorStop(1, "#CBD5E1");
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius * 1.065, 0, Math.PI * 2);
+        ctx.fillStyle = rimGrad;
+        ctx.fill();
+
+        // Inner ceramic lip bevel
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius * 1.008, 0, Math.PI * 2);
+        ctx.fillStyle = "#E2E8F0";
+        ctx.fill();
+
+        // 4. Creamy milk surface (#FAF9F6) with subtle radial depth
+        const milkGrad = ctx.createRadialGradient(
+          cx - dishRadius * 0.15,
+          cy - dishRadius * 0.15,
+          dishRadius * 0.05,
+          cx,
+          cy,
+          dishRadius
+        );
+        milkGrad.addColorStop(0, "#FFFFFF");
+        milkGrad.addColorStop(0.65, "#FAF9F6");
+        milkGrad.addColorStop(1, "#F3F1EC");
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius, 0, Math.PI * 2);
+        ctx.fillStyle = milkGrad;
+        ctx.fill();
+
+        // Clip all milk surface phenomena to the bowl interior
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(1, dishRadius - 1), 0, Math.PI * 2);
+        ctx.clip();
+
+        // 5. Subtle concentric surface-tension skin rings during Phase 1 (0.0s - 4.2s)
+        if (tSec < 4.5) {
+          const tensionAlpha = 0.075 * (1 - smoothstep(3.8, 4.5, tSec));
+          if (tensionAlpha > 0.002) {
+            ctx.strokeStyle = `rgba(2, 132, 199, ${tensionAlpha})`;
+            ctx.lineWidth = 1.2;
+            for (let i = 1; i <= 4; i++) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, dishRadius * (0.18 * i), 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+        }
+
+        // 6. Fluid ribbon trails & food coloring advection
+        if (tSec < 4.2) {
+          // Clear offscreen trail canvas during stationary phase
+          tCtx.clearRect(0, 0, width, height);
+        } else {
+          // Gently soften existing trails so colors blend like real cream & dye
+          tCtx.save();
+          tCtx.globalCompositeOperation = "destination-out";
+          tCtx.fillStyle = "rgba(0, 0, 0, 0.018)";
+          tCtx.fillRect(0, 0, width, height);
+          tCtx.restore();
+        }
+
+        // Paint ribbon streaks onto offscreen trail buffer during active burst (4.2s - 9.8s)
+        if (tSec >= 4.2 && tSec <= 10.2) {
+          tCtx.save();
+          tCtx.beginPath();
+          tCtx.arc(cx, cy, Math.max(1, dishRadius - 2), 0, Math.PI * 2);
+          tCtx.clip();
+
+          for (let i = 0; i < particles.length; i++) {
+            const p = particles[i];
+            const st = getParticleState(p, tSec);
+            tCtx.save();
+            tCtx.translate(st.x, st.y);
+            tCtx.rotate(st.heading);
+            tCtx.scale(st.stretch * 1.25, 0.92);
+            tCtx.beginPath();
+            tCtx.arc(0, 0, Math.max(0.1, st.size * 1.05), 0, Math.PI * 2);
+            tCtx.fillStyle = `rgba(${p.rgb}, 0.22)`;
+            tCtx.fill();
+            tCtx.restore();
+          }
+          tCtx.restore();
+        }
+
+        // Composite accumulated marbling trails onto main milk surface
+        if (tSec >= 4.2) {
+          ctx.drawImage(trailCanvas, 0, 0, width, height);
+        }
+
+        // Render foreground dye droplets / swirling ribbons
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const st = getParticleState(p, tSec);
+
+          ctx.save();
+          ctx.translate(st.x, st.y);
+          ctx.rotate(st.heading);
+          ctx.scale(st.stretch, 1);
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(0.1, st.size), 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.globalAlpha = tSec < 4.2 ? 0.92 : 0.84;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // 7. Phase 2 & 3: Dish Soap (Surfactant) Drop Impact & Expanding Ripple (2.8s - 7.5s)
+        if (tSec >= 2.75) {
+          // Descending scale illusion (2.75s -> 3.05s)
+          const fallT = smoothstep(2.75, 3.05, tSec);
+          const impactT = clamp01((tSec - 3.0) / 4.2);
+
+          // Expanding concentric shockwave ripples
+          if (tSec >= 3.0 && tSec <= 7.8) {
+            for (let rIdx = 0; rIdx < 2; rIdx++) {
+              const localWaveT = clamp01((tSec - (3.0 + rIdx * 0.45)) / 3.4);
+              if (localWaveT > 0 && localWaveT < 1) {
+                const waveRadius = dishRadius * (0.04 + easeOutQuart(localWaveT) * 0.88);
+                const waveAlpha = (1 - localWaveT) * (rIdx === 0 ? 0.42 : 0.25);
+
+                ctx.beginPath();
+                ctx.arc(cx, cy, waveRadius, 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(56, 189, 248, ${waveAlpha})`;
+                ctx.lineWidth = 2.5 * (1 - localWaveT * 0.5);
+                ctx.stroke();
+              }
+            }
+          }
+
+          // Translucent surfactant droplet in center
+          const dropRadius = Math.max(0.1, dishRadius * (0.075 - fallT * 0.028 + easeOutQuart(impactT) * 0.065));
+          const dropAlpha = fallT * (1 - smoothstep(4.2, 6.2, tSec)) * 0.72;
+
+          if (dropAlpha > 0.01) {
+            const soapGrad = ctx.createRadialGradient(
+              cx - dropRadius * 0.25,
+              cy - dropRadius * 0.25,
+              dropRadius * 0.1,
+              cx,
+              cy,
+              dropRadius
+            );
+            soapGrad.addColorStop(0, `rgba(224, 242, 254, ${dropAlpha})`);
+            soapGrad.addColorStop(0.7, `rgba(56, 189, 248, ${dropAlpha * 0.65})`);
+            soapGrad.addColorStop(1, `rgba(2, 132, 199, ${dropAlpha * 0.85})`);
+
+            ctx.beginPath();
+            ctx.arc(cx, cy, dropRadius, 0, Math.PI * 2);
+            ctx.fillStyle = soapGrad;
+            ctx.fill();
+          }
+        }
+
+        // Inner rim subtle shadow for depth
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.08)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.restore(); // End dish clip
+
+        // 8. Sequential Minimalist English Annotations
+        // Label 1: Phase 1 (0.35s – 2.75s)
+        const label1Alpha =
+          smoothstep(0.35, 0.85, tSec) * (1 - smoothstep(2.35, 2.8, tSec));
+        const cyanPoolAngle = POOLS[1].angle;
+        const cyanPoolDist = dishRadius * POOLS[1].distFactor;
+        drawCallout(
+          "Surface tension holds dye drops in place",
+          cx + Math.cos(cyanPoolAngle) * cyanPoolDist,
+          cy + Math.sin(cyanPoolAngle) * cyanPoolDist - dishRadius * 0.06,
+          cx + dishRadius * 0.36,
+          cy - dishRadius * 0.76,
+          label1Alpha
+        );
+
+        // Label 2: Phase 2 (2.95s – 4.35s)
+        const label2Alpha =
+          smoothstep(2.95, 3.35, tSec) * (1 - smoothstep(3.95, 4.35, tSec));
+        drawCallout(
+          "Surfactant drop hits center",
+          cx,
+          cy,
+          cx,
+          cy - dishRadius * 0.76,
+          label2Alpha
+        );
+
+        // Label 3: Phase 3a (4.35s – 6.85s)
+        const label3Alpha =
+          smoothstep(4.35, 4.8, tSec) * (1 - smoothstep(6.35, 6.85, tSec));
+        drawCallout(
+          "Surface tension breaks",
+          cx - dishRadius * 0.14,
+          cy - dishRadius * 0.08,
+          cx - dishRadius * 0.42,
+          cy - dishRadius * 0.76,
+          label3Alpha
+        );
+
+        // Label 4: Phase 3b (6.0s – 9.35s)
+        const label4Alpha =
+          smoothstep(6.0, 6.5, tSec) * (1 - smoothstep(8.8, 9.35, tSec));
+        drawCallout(
+          "Surfactant pushes dye outward",
+          cx + dishRadius * 0.56,
+          cy + dishRadius * 0.32,
+          cx + dishRadius * 0.42,
+          cy + dishRadius * 0.84,
+          label4Alpha
+        );
+
+        // 9. Phase 4 (9.5s – 11.0s): Seamless Cross-Fade Dissolve back to Initial State (t = 0)
+        // Guarantees 0ms visual seam when recorded as an MP4 loop or embedded in Canva
+        if (tSec >= 9.5) {
+          const dissolveAlpha = smoothstep(9.5, 11.0, tSec);
+          if (dissolveAlpha > 0.001) {
+            ctx.save();
+            ctx.globalAlpha = dissolveAlpha;
+            renderBaseFrameZero();
+            ctx.restore();
+          }
+        }
+      }
+
+      // Renders exact t=0 initial state for seamless end-of-loop cross-fade
+      function renderBaseFrameZero() {
+        ctx.fillStyle = "#F4F6F9";
+        ctx.fillRect(0, 0, width, height);
+
+        // Drop shadow
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy + dishRadius * 0.045, dishRadius * 1.07, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.075)";
+        ctx.shadowColor = "rgba(15, 23, 42, 0.14)";
+        ctx.shadowBlur = dishRadius * 0.14;
+        ctx.shadowOffsetY = dishRadius * 0.04;
+        ctx.fill();
+        ctx.restore();
+
+        // Ceramic rim
+        const rimGrad = ctx.createLinearGradient(
+          cx - dishRadius * 1.06,
+          cy - dishRadius * 1.06,
+          cx + dishRadius * 1.06,
+          cy + dishRadius * 1.06
+        );
+        rimGrad.addColorStop(0, "#FFFFFF");
+        rimGrad.addColorStop(0.55, "#F1F5F9");
+        rimGrad.addColorStop(1, "#CBD5E1");
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius * 1.065, 0, Math.PI * 2);
+        ctx.fillStyle = rimGrad;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius * 1.008, 0, Math.PI * 2);
+        ctx.fillStyle = "#E2E8F0";
+        ctx.fill();
+
+        // Milk fill
+        const milkGrad = ctx.createRadialGradient(
+          cx - dishRadius * 0.15,
+          cy - dishRadius * 0.15,
+          dishRadius * 0.05,
+          cx,
+          cy,
+          dishRadius
+        );
+        milkGrad.addColorStop(0, "#FFFFFF");
+        milkGrad.addColorStop(0.65, "#FAF9F6");
+        milkGrad.addColorStop(1, "#F3F1EC");
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius, 0, Math.PI * 2);
+        ctx.fillStyle = milkGrad;
+        ctx.fill();
+
+        // Surface tension rings at t=0
+        ctx.strokeStyle = "rgba(2, 132, 199, 0.075)";
+        ctx.lineWidth = 1.2;
+        for (let i = 1; i <= 4; i++) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, dishRadius * (0.18 * i), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Initial 4 dye droplets at t=0
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const st = getParticleState(p, 0);
+          ctx.beginPath();
+          ctx.arc(st.x, st.y, Math.max(0.1, st.size), 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.globalAlpha = 0.92;
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, dishRadius, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.08)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // Main 60fps animation loop
+      function animate(timestamp) {
+        if (startTime === null) startTime = timestamp;
+        const elapsedMs = (timestamp - startTime) % LOOP_MS;
+        const tSec = elapsedMs / 1000;
+
+        renderScene(tSec);
+        requestAnimationFrame(animate);
+      }
+
+      requestAnimationFrame(animate);
+    })();
+  </script>
+</body>
+</html>
